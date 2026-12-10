@@ -111,7 +111,9 @@ const verifyWalletTopup = async (req, res) => {
       });
     }
 
-    const userId = req.user.id;
+    // Set only by the Razorpay webhook handler after it verified the webhook signature
+    const fromWebhook = req.webhookVerified === true;
+    let userId = fromWebhook ? null : req.user.id;
     const {
       razorpay_order_id,
       razorpay_payment_id,
@@ -120,7 +122,8 @@ const verifyWalletTopup = async (req, res) => {
 
     // Verify signature
     const { verifyPayment } = require('../../services/razorpayService');
-    const isValid = await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+    const isValid = fromWebhook
+      || await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
 
     if (!isValid) {
       return res.status(400).json({
@@ -138,6 +141,18 @@ const verifyWalletTopup = async (req, res) => {
     });
     if (!confirmed.ok) {
       return res.status(confirmed.status).json({ success: false, message: confirmed.message });
+    }
+
+    // addMoneyToWallet stamps { userId, type:'wallet_topup' } into the order notes.
+    const notes = confirmed.notes || {};
+    if (fromWebhook) {
+      // No logged-in user on a webhook: the order notes are the trusted record of the payer
+      userId = notes.userId;
+      if (!userId || notes.type !== 'wallet_topup') {
+        return res.status(400).json({ success: false, message: 'Order is not a wallet top-up' });
+      }
+    } else if (!confirmed.mock && notes.userId && String(notes.userId) !== String(userId)) {
+      return res.status(403).json({ success: false, message: 'This order belongs to a different account' });
     }
 
     // Dev-mock orders can't be confirmed against a gateway, so they fall back to

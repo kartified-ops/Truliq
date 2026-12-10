@@ -293,14 +293,17 @@ const createDuesPaymentOrder = async (req, res) => {
  */
 const verifyDuesPayment = async (req, res) => {
   try {
-    const workerId = req.user.id;
+    // Set only by the Razorpay webhook handler after it verified the webhook signature
+    const fromWebhook = req.webhookVerified === true;
+    let workerId = fromWebhook ? null : req.user.id;
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+    if (!razorpay_order_id || !razorpay_payment_id || (!fromWebhook && !razorpay_signature)) {
       return res.status(400).json({ success: false, message: 'Missing payment verification details' });
     }
 
-    const isValid = await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+    const isValid = fromWebhook
+      || await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Payment verification failed' });
@@ -317,7 +320,13 @@ const verifyDuesPayment = async (req, res) => {
       return res.status(confirmed.status).json({ success: false, message: confirmed.message });
     }
 
-    if (!confirmed.mock && confirmed.notes?.workerId &&
+    if (fromWebhook) {
+      // No logged-in worker on a webhook: the order notes are the trusted record of the payer
+      workerId = confirmed.notes?.workerId;
+      if (!workerId || confirmed.notes?.type !== 'worker_dues') {
+        return res.status(400).json({ success: false, message: 'Order is not a dues payment' });
+      }
+    } else if (!confirmed.mock && confirmed.notes?.workerId &&
         String(confirmed.notes.workerId) !== String(workerId)) {
       return res.status(403).json({ success: false, message: 'This order belongs to a different account' });
     }

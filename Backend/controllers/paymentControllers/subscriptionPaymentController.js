@@ -99,9 +99,12 @@ exports.createSubscriptionOrder = async (req, res) => {
 exports.verifySubscriptionPayment = async (req, res) => {
   try {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-    const workerId = req.user.id;
+    // Set only by the Razorpay webhook handler after it verified the webhook signature
+    const fromWebhook = req.webhookVerified === true;
+    let workerId = fromWebhook ? null : req.user.id;
 
-    const settings = await Settings.findOne({ type: 'global' }).select('isSubscriptionPaymentEnabled');
+    // A webhook reports money that was already taken, so the admin toggle can't block it
+    const settings = fromWebhook ? null : await Settings.findOne({ type: 'global' }).select('isSubscriptionPaymentEnabled');
     if (settings && settings.isSubscriptionPaymentEnabled === false) {
       console.warn(`[SubscriptionPayment] Blocked verification: subscription payment gateway is disabled.`);
       return res.status(403).json({
@@ -115,7 +118,8 @@ exports.verifySubscriptionPayment = async (req, res) => {
     }
 
     // Verify payment signature
-    const isValid = await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+    const isValid = fromWebhook
+      || await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     if (!isValid) {
       return res.status(400).json({ success: false, message: 'Invalid payment signature. Payment verification failed.' });
     }
@@ -139,7 +143,13 @@ exports.verifySubscriptionPayment = async (req, res) => {
     if (!planId) {
       return res.status(400).json({ success: false, message: 'Order is not a subscription purchase' });
     }
-    if (!confirmed.mock && notes.workerId && String(notes.workerId) !== String(workerId)) {
+    if (fromWebhook) {
+      // No logged-in worker on a webhook: the order notes are the trusted record of the buyer
+      workerId = notes.workerId;
+      if (!workerId) {
+        return res.status(400).json({ success: false, message: 'Order has no worker' });
+      }
+    } else if (!confirmed.mock && notes.workerId && String(notes.workerId) !== String(workerId)) {
       return res.status(403).json({ success: false, message: 'This order belongs to a different account' });
     }
 

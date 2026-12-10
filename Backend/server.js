@@ -77,6 +77,14 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
+// Razorpay webhook — must come BEFORE express.json(): its signature is checked against the raw body.
+// Server-to-server, so no auth/CORS; the HMAC signature is the authentication.
+app.post(
+  '/api/payments/webhook',
+  express.raw({ type: '*/*', limit: '1mb' }),
+  require('./controllers/paymentControllers/razorpayWebhookController').handleRazorpayWebhook
+);
+
 // Body parser middleware
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));

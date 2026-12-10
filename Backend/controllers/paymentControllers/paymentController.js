@@ -123,8 +123,13 @@ const verifyPaymentWebhook = async (req, res) => {
       razorpay_signature
     } = req.body;
 
+    // req.webhookVerified is set only by the Razorpay webhook handler (never from client input),
+    // after it has checked the webhook's own HMAC signature over the raw body.
+    const fromWebhook = req.webhookVerified === true;
+
     // Verify signature
-    const isValid = await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+    const isValid = fromWebhook
+      || await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
 
     if (!isValid) {
       return res.status(400).json({
@@ -149,7 +154,7 @@ const verifyPaymentWebhook = async (req, res) => {
     if (!pendingBooking) {
       return res.status(404).json({ success: false, message: 'Booking not found' });
     }
-    if (String(pendingBooking.userId) !== String(req.user.id)) {
+    if (!fromWebhook && String(pendingBooking.userId) !== String(req.user.id)) {
       return res.status(403).json({ success: false, message: 'This payment belongs to a different account' });
     }
     if (!confirmed.mock) {
@@ -811,7 +816,9 @@ const processRefund = async (req, res) => {
         refundAmount,
         {
           bookingId: booking._id.toString(),
-          reason: 'Booking cancellation'
+          reason: 'Booking cancellation',
+          // Tells the refund webhook this refund's booking state is owned by this handler
+          source: 'admin_panel'
         }
       );
 
@@ -835,7 +842,10 @@ const processRefund = async (req, res) => {
         status: 'completed',
         paymentMethod: 'razorpay',
         description: `Refund to original payment method for booking #${booking.bookingNumber}`,
-        referenceId: refundResult.refund?.id || null
+        referenceId: refundResult.refund?.id || null,
+        // Razorpay's own refund state ('pending' until the bank settles it); the
+        // refund webhook moves it to 'processed' or 'failed'.
+        metadata: { gatewayStatus: refundResult.refund?.status || 'pending' }
       });
       booking.paymentStatus = PAYMENT_STATUS.REFUNDED;
     }
@@ -1096,9 +1106,13 @@ const createPlanOrder = async (req, res) => {
 
 const verifyPlanPayment = async (req, res) => {
   try {
+    // Set only by the Razorpay webhook handler after it verified the webhook signature
+    const fromWebhook = req.webhookVerified === true;
+
     // User plans are paid online, so they follow the admin's Online Payment toggle
     // (isSubscriptionPaymentEnabled is the worker-subscription switch).
-    const settings = await Settings.findOne({ type: 'global' }).select('isOnlinePaymentEnabled');
+    // A webhook reports money that was already taken, so it must still be applied.
+    const settings = fromWebhook ? null : await Settings.findOne({ type: 'global' }).select('isOnlinePaymentEnabled');
     if (settings && settings.isOnlinePaymentEnabled === false) {
       return res.status(403).json({
         success: false,
@@ -1107,14 +1121,14 @@ const verifyPlanPayment = async (req, res) => {
     }
 
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-    const userId = req.user.id;
+    let userId = fromWebhook ? null : req.user.id;
 
     if (!razorpay_order_id || !razorpay_payment_id) {
       return res.status(400).json({ success: false, message: 'Missing payment details' });
     }
 
-    // Import verifyPayment if needed, but it's destructured at top
-    const isValid = await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
+    const isValid = fromWebhook
+      || await verifyPayment(razorpay_order_id, razorpay_payment_id, razorpay_signature);
     if (!isValid) return res.status(400).json({ success: false, message: 'Invalid signature' });
 
     // Confirm with the gateway. The signature alone doesn't say WHICH plan was
@@ -1136,7 +1150,13 @@ const verifyPlanPayment = async (req, res) => {
     if (!planId) {
       return res.status(400).json({ success: false, message: 'Order is not a plan purchase' });
     }
-    if (!confirmed.mock && notes.userId && String(notes.userId) !== String(userId)) {
+    if (fromWebhook) {
+      // No logged-in user on a webhook: the order notes are the trusted record of the buyer
+      userId = notes.userId;
+      if (!userId) {
+        return res.status(400).json({ success: false, message: 'Order has no user' });
+      }
+    } else if (!confirmed.mock && notes.userId && String(notes.userId) !== String(userId)) {
       return res.status(403).json({ success: false, message: 'This order belongs to a different account' });
     }
 

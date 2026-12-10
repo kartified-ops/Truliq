@@ -61,6 +61,7 @@ const notificationSchema = new mongoose.Schema({
       'payment_success',
       'payment_failed',
       'payment_refunded',
+      'refund_failed',
       'review_submitted',
       'vendor_approved',
       'vendor_rejected',
