@@ -4,6 +4,7 @@ import { FiArrowLeft, FiX, FiSearch, FiMapPin, FiHome } from 'react-icons/fi';
 import { Autocomplete, useJsApiLoader } from '@react-google-maps/api';
 import { themeColors } from '../../../../../theme';
 import LocationPicker from './LocationPicker';
+import { toast } from 'react-hot-toast';
 
 const libraries = ['places', 'geometry'];
 
@@ -52,19 +53,45 @@ const AddressSelectionModal = ({ isOpen, onClose, address = '', houseNumber = ''
     setSearchQuery(location.address);
   };
 
+  // Fallback: geocode free text (user pressed Enter without picking a suggestion)
+  const geocodeQuery = (query) => {
+    const text = (query || '').trim();
+    if (!text || !window.google?.maps) return;
+    const geocoder = new window.google.maps.Geocoder();
+    geocoder.geocode({ address: text, componentRestrictions: { country: 'IN' } }, (results, status) => {
+      if (status === 'OK' && results[0]) {
+        const r = results[0];
+        const location = {
+          lat: r.geometry.location.lat(),
+          lng: r.geometry.location.lng(),
+          address: r.formatted_address,
+          components: r.address_components
+        };
+        setSelectedLocation(location);
+        setMapAddress(r.formatted_address);
+        setSearchQuery(r.formatted_address);
+      } else {
+        toast.error('Location not found. Try a more specific search.');
+      }
+    });
+  };
+
   const onPlaceChanged = () => {
     if (autocomplete !== null) {
       const place = autocomplete.getPlace();
-      if (place.geometry) {
+      if (place?.geometry) {
+        const address = place.formatted_address || place.name;
         const location = {
           lat: place.geometry.location.lat(),
           lng: place.geometry.location.lng(),
-          address: place.formatted_address,
+          address,
           components: place.address_components
         };
         setSelectedLocation(location);
-        setMapAddress(place.formatted_address);
-        setSearchQuery(place.formatted_address);
+        setMapAddress(address);
+        setSearchQuery(address);
+      } else {
+        geocodeQuery(place?.name || searchQuery);
       }
     }
   };
@@ -161,6 +188,14 @@ const AddressSelectionModal = ({ isOpen, onClose, address = '', houseNumber = ''
                       placeholder="Search for area, street name..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        // Prevent form submits; let Autocomplete handle Enter on a highlighted suggestion
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const hasSelection = document.querySelector('.pac-container .pac-item-selected');
+                          if (!hasSelection) geocodeQuery(e.currentTarget.value);
+                        }
+                      }}
                       className="w-full pl-9 pr-10 py-3 bg-gray-50 border-none rounded-xl text-sm focus:ring-1 focus:ring-primary-500 transition-all font-medium"
                     />
                     {searchQuery && (

@@ -13,7 +13,7 @@ const PaymentVerificationModal = ({ isOpen, onClose, booking, onPayOnline }) => 
   useEffect(() => {
     const fetchConfig = async () => {
       try {
-        const res = await configService.getSettings();
+        const res = await configService.getPricingSettings();
         if (res.success && res.settings) {
           setIsOnlinePaymentEnabled(res.settings.isOnlinePaymentEnabled !== false);
           setServiceGstFromConfig(Number(res.settings.serviceGstPercentage) || 0);

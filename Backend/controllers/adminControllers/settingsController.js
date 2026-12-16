@@ -234,6 +234,18 @@ exports.updateSettings = async (req, res, next) => {
 // Get Public Settings (Visited Charges, GST, Legal)
 exports.getPublicSettings = async (req, res, next) => {
   try {
+    // ?scope=pricing: billing/checkout screens only need the money settings. The full config also carries
+    // long legal/support text and integration lookups, which made every billing-page open slow.
+    if (req.query.scope === 'pricing') {
+      const pricing = await Settings.findOne({ type: 'global' })
+        .select('visitedCharges serviceGstPercentage partsGstPercentage userPlatformFeeType userPlatformFeePercentage userPlatformFeeFixed userPlatformFeeGstPercentage isOnlinePaymentEnabled')
+        .lean();
+      return res.status(200).json({
+        success: true,
+        settings: pricing || { visitedCharges: 0, serviceGstPercentage: 0, partsGstPercentage: 0, userPlatformFeeType: 'percentage', userPlatformFeePercentage: 0, userPlatformFeeFixed: 0, userPlatformFeeGstPercentage: 0 }
+      });
+    }
+
     let settings = await Settings.findOne({ type: 'global' }).select('visitedCharges serviceGstPercentage partsGstPercentage userPlatformFeeType userPlatformFeePercentage userPlatformFeeFixed userPlatformFeeGstPercentage supportEmail supportPhone supportWhatsapp cancellationPenalty companyName companyAddress companyCity companyState companyPincode companyPhone companyEmail isOnlinePaymentEnabled isSubscriptionPaymentEnabled termsAndConditions privacyPolicy supportPageContent');
 
     if (!settings) {

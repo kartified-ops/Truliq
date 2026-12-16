@@ -20,7 +20,7 @@ const BrandServicesModal = ({ isOpen, onClose, brand }) => {
   // GST default comes from admin Settings → Service GST (not hardcoded)
   const [defaultGst, setDefaultGst] = useState(0);
   useEffect(() => {
-    configService.getSettings().then(r => {
+    configService.getPricingSettings().then(r => {
       if (r?.success) {
         const g = Number(r.settings.serviceGstPercentage) || 0;
         setDefaultGst(g);

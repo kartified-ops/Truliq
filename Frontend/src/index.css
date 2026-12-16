@@ -345,3 +345,11 @@ html {
 .recharts-wrapper svg:focus {
   outline: none !important;
 }
+
+/* Google Places autocomplete dropdown must sit above modals (z-[10000]) */
+.pac-container {
+  z-index: 100001 !important;
+  border-radius: 12px;
+  margin-top: 4px;
+  font-family: inherit;
+}

@@ -24,6 +24,7 @@ const {
 const VendorServiceCatalog = require('../../models/VendorServiceCatalog');
 const UserService = require('../../models/UserService');
 const VendorPartsCatalog = require('../../models/VendorPartsCatalog');
+const { cached } = require('../../utils/ttlCache');
 
 // Validation rules
 const updateStatusValidation = [
@@ -64,16 +65,23 @@ router.get('/jobs/:id/bill', authenticate, isWorker, (req, res, next) => {
 }, getBillByBookingId);
 
 // Catalog Routes (for billing)
+// The catalogs are identical for every worker and rarely change, but building them (two collections,
+// nested populates) used to run on every billing-page open. Cache for a minute and share in-flight loads.
+const CATALOG_TTL_MS = 60 * 1000;
+
 router.get('/catalog/services', authenticate, isWorker, async (req, res) => {
   try {
-    const catalogServices = await VendorServiceCatalog.find({ status: 'active' }).populate('categoryId', 'title').sort({ name: 1 }).lean();
-
-    // Also offer the admin-managed services (with the admin's price) so a worker can
-    // add them to a bill. Their category comes from the brand they belong to.
-    const adminServices = await UserService.find({ status: 'active' })
-      .populate('categoryId', 'title')
-      .populate({ path: 'brandId', select: 'title categoryIds', populate: { path: 'categoryIds', select: 'title' } })
-      .lean();
+    const services = await cached('worker:catalog:services', CATALOG_TTL_MS, async () => {
+    // Both collections are independent, so load them at the same time
+    const [catalogServices, adminServices] = await Promise.all([
+      VendorServiceCatalog.find({ status: 'active' }).populate('categoryId', 'title').sort({ name: 1 }).lean(),
+      // Also offer the admin-managed services (with the admin's price) so a worker can
+      // add them to a bill. Their category comes from the brand they belong to.
+      UserService.find({ status: 'active' })
+        .populate('categoryId', 'title')
+        .populate({ path: 'brandId', select: 'title categoryIds', populate: { path: 'categoryIds', select: 'title' } })
+        .lean()
+    ]);
 
     const mappedAdminServices = adminServices.map((svc) => {
       const category = svc.categoryId?.title ? svc.categoryId : svc.brandId?.categoryIds?.[0];
@@ -87,8 +95,9 @@ router.get('/catalog/services', authenticate, isWorker, async (req, res) => {
       };
     });
 
-    const services = [...catalogServices, ...mappedAdminServices]
+    return [...catalogServices, ...mappedAdminServices]
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    });
     res.status(200).json({ success: true, services });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to fetch services catalog' });
@@ -97,9 +106,12 @@ router.get('/catalog/services', authenticate, isWorker, async (req, res) => {
 
 router.get('/catalog/parts', authenticate, isWorker, async (req, res) => {
   try {
-    const parts = await VendorPartsCatalog.find({ status: 'active' })
-      .populate('categoryId', 'title')
-      .sort({ name: 1 });
+    const parts = await cached('worker:catalog:parts', CATALOG_TTL_MS, () =>
+      VendorPartsCatalog.find({ status: 'active' })
+        .populate('categoryId', 'title')
+        .sort({ name: 1 })
+        .lean()
+    );
     res.status(200).json({ success: true, parts });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to fetch parts catalog' });
