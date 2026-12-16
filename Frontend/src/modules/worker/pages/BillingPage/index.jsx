@@ -111,16 +111,58 @@ const BillingPage = () => {
     }
   }, [id, selectedServices, selectedParts, customItems, transportCharges, applyPartsGST, loading]);
 
+  const loadCatalog = async (catalogPromise) => {
+    try {
+      const [servicesRes, partsRes, catRes] = await catalogPromise;
+        const services = servicesRes.services || [];
+        const parts = partsRes.parts || [];
+  
+        setServicesCatalog(services);
+        setPartsCatalog(parts);
+  
+        // Extract categories from categories API or catalog items
+        if (catRes && catRes.success) {
+          const apiCats = (catRes.categories || catRes.data || []).map(c => c.title);
+          const allCats = ['All', ...apiCats];
+  
+          // Add Uncategorized if any catalog item is missing a category
+          const hasUncategorizedServices = services.some(s => !s.categoryId?.title);
+          const hasUncategorizedParts = parts.some(p => !p.categoryId?.title);
+          if (hasUncategorizedServices || hasUncategorizedParts) {
+            allCats.push('Uncategorized');
+          }
+  
+          const uniqueCats = [...new Set(allCats)].filter(Boolean);
+          setServiceCategories(uniqueCats);
+          setPartCategories(uniqueCats);
+        } else {
+          const cats = ['All', ...new Set(services.map(s => s.categoryId?.title || 'Uncategorized'))];
+          setServiceCategories(cats.filter(Boolean));
+          const pCats = ['All', ...new Set(parts.map(p => p.categoryId?.title || 'Uncategorized'))];
+          setPartCategories(pCats.filter(Boolean));
+        }
+  
+    } catch (error) {
+      console.error('Error loading catalog:', error);
+      toast.error('Failed to load services/parts catalog');
+    }
+  };
+
   const fetchData = async () => {
     try {
       setLoading(true);
 
-      const [jobRes, servicesRes, partsRes, catRes, configRes, billRes] = await Promise.all([
-        workerService.getJobById(id),
+      // Start the heavy catalog calls right away, but don't wait for them
+      const catalogPromise = Promise.all([
         workerBillService.getServiceCatalog(),
         workerBillService.getPartsCatalog(),
-        publicCatalogService.getCategories().catch(() => ({ success: false })),
-        configService.getSettings().catch(() => null),
+        publicCatalogService.getCategories().catch(() => ({ success: false }))
+      ]);
+      catalogPromise.catch(() => { });
+
+      const [jobRes, configRes, billRes] = await Promise.all([
+        workerService.getJobById(id),
+        configService.getPricingSettings().catch(() => null),
         workerBillService.getBill(id)
       ]);
 
@@ -148,33 +190,9 @@ const BillingPage = () => {
       const defaultServiceSplit = isDirectWorker ? 100 : 90;
       const defaultPartsSplit = 100;
 
-      const services = servicesRes.services || [];
-      const parts = partsRes.parts || [];
-
-      setServicesCatalog(services);
-      setPartsCatalog(parts);
-
-      // Extract categories from categories API or catalog items
-      if (catRes && catRes.success) {
-        const apiCats = (catRes.categories || catRes.data || []).map(c => c.title);
-        const allCats = ['All', ...apiCats];
-
-        // Add Uncategorized if any catalog item is missing a category
-        const hasUncategorizedServices = services.some(s => !s.categoryId?.title);
-        const hasUncategorizedParts = parts.some(p => !p.categoryId?.title);
-        if (hasUncategorizedServices || hasUncategorizedParts) {
-          allCats.push('Uncategorized');
-        }
-
-        const uniqueCats = [...new Set(allCats)].filter(Boolean);
-        setServiceCategories(uniqueCats);
-        setPartCategories(uniqueCats);
-      } else {
-        const cats = ['All', ...new Set(services.map(s => s.categoryId?.title || 'Uncategorized'))];
-        setServiceCategories(cats.filter(Boolean));
-        const pCats = ['All', ...new Set(parts.map(p => p.categoryId?.title || 'Uncategorized'))];
-        setPartCategories(pCats.filter(Boolean));
-      }
+      // Catalogs (services / parts / categories) are only needed on the earlier steps, so they load in the
+      // background instead of blocking the review screen.
+      loadCatalog(catalogPromise);
 
       // 1. Try to load from Local Storage (Draft)
       const savedDraft = localStorage.getItem(`worker_billing_data_${id}`);
@@ -482,7 +500,7 @@ const BillingPage = () => {
         localStorage.removeItem(`worker_billing_step_${id}`);
         localStorage.removeItem(`worker_billing_max_step_${id}`);
         localStorage.removeItem(`worker_billing_data_${id}`);
-        fetchData();
+        // The job page loads its own data, so re-fetching this page's 6 requests before leaving only made OTP verify feel slow
         navigate(`/worker/job/${id}`);
       } else {
         toast.error(res.message || 'Invalid OTP');

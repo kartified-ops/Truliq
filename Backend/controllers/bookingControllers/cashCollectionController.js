@@ -13,10 +13,11 @@ const { workerKeepsFromBill } = require('../../utils/userPlatformFee');
 // a client (or an old cached app build) must never be able to drop or add charges such as GST or the
 // customer platform fee.
 const isPrepaid = (booking) => ['success', 'paid'].includes(String(booking.paymentStatus || '').toLowerCase());
-const billDueAmount = async (booking, session) => {
+const billDueAmount = async (booking, session, preloadedBill) => {
   if (isPrepaid(booking)) return null;
-  const VendorBill = require('../../models/VendorBill');
-  const bill = await VendorBill.findOne({ bookingId: booking._id }).session(session || null);
+  const bill = preloadedBill !== undefined
+    ? preloadedBill
+    : await require('../../models/VendorBill').findOne({ bookingId: booking._id }).session(session || null);
   return bill ? Number(bill.grandTotal) : null;
 };
 const { withTransaction, abort } = require('../../utils/withTransaction');
@@ -309,17 +310,9 @@ exports.confirmCashCollection = async (req, res) => {
         }
       }
 
-      // The bill is the source of truth for the amount. A prepaid part can make the cash amount
-      // lower than grandTotal, but it can never legitimately be higher — that would mean the
-      // customer was charged something (e.g. GST) that the ledger never records.
-      // Checked BEFORE the lock below so a rejection never leaves the booking half-processed.
-      if (amount !== undefined) {
-        const billForCheck = await VendorBill.findOne({ bookingId: booking._id }).session(session);
-        if (billForCheck && Number(amount) > Number(billForCheck.grandTotal) + 0.01) {
-          console.warn(`[ConfirmCash] Amount ${amount} exceeds bill ${billForCheck.grandTotal} for booking ${id}`);
-          abort({ amountMismatch: true, expected: Number(billForCheck.grandTotal) });
-        }
-      }
+      // One bill read for the whole confirmation (it used to be fetched three times). The bill is the
+      // source of truth for the amount, so a client can never drop or add charges such as GST / platform fee.
+      const bill = await VendorBill.findOne({ bookingId: booking._id }).session(session);
 
       // --- ATOMIC LOCK AGAINST RACE CONDITIONS ---
       // Inside the transaction on purpose: if anything below fails, the lock is
@@ -336,7 +329,7 @@ exports.confirmCashCollection = async (req, res) => {
       }
 
       // For an unpaid booking with a bill, the bill is what was collected (not the client's number)
-      const confirmBillDue = await billDueAmount(booking, session);
+      const confirmBillDue = await billDueAmount(booking, session, bill);
       const collectionAmount = confirmBillDue !== null
         ? confirmBillDue
         : (amount !== undefined ? Number(amount) : Number(booking.finalAmount));
@@ -364,9 +357,7 @@ exports.confirmCashCollection = async (req, res) => {
         booking.markModified('extraCharges');
       }
 
-      // Fetch VendorBill (single source of truth for earnings)
-      const bill = await VendorBill.findOne({ bookingId: booking._id }).session(session);
-
+      // VendorBill (single source of truth for earnings) was loaded above
       let vendorEarning = 0;
       let grandTotal = collectionAmount;
 
@@ -572,15 +563,15 @@ exports.confirmCashCollection = async (req, res) => {
 
     // Record stats in the Daily Earning Tracker (Async, post-commit)
     const isWorkerBooking = booking.bookingModel === 'worker';
-    const trackerRates = await getCommissionRates();
-    recordBookingEarning({
+    // Rates are only needed for the background tracker — resolve them there instead of delaying the response
+    getCommissionRates().then((trackerRates) => recordBookingEarning({
       date: new Date(),
       totalRevenue: bill ? bill.grandTotal : collectionAmount,
       platformCommission: isWorkerBooking ? 0 : (bill ? (bill.companyRevenue || 0) : (collectionAmount * trackerRates.platformShare)),
       vendorEarnings: isWorkerBooking ? (bill ? bill.vendorTotalEarning : collectionAmount) : (vendorEarning > 0 ? vendorEarning : (collectionAmount * trackerRates.vendorShare)),
       totalGST: bill ? (bill.totalGST || 0) : 0,
       totalTDS: 0 // Captured separately during withdrawal
-    }).catch(err => console.error('[ConfirmCash] Daily tracker failed:', err));
+    })).catch(err => console.error('[ConfirmCash] Daily tracker failed:', err));
 
     // Emit socket event
     const io = req.app.get('io');

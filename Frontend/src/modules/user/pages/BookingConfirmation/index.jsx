@@ -107,7 +107,7 @@ const BookingConfirmation = () => {
   const [gstPct, setGstPct] = useState(0);
   const adminRates = useRef({ gst: 0, visit: 0 });
   useEffect(() => {
-    configService.getSettings().then(res => {
+    configService.getPricingSettings().then(res => {
       if (res?.success && res.settings) {
         adminRates.current = {
           gst: Number(res.settings.serviceGstPercentage) || 0,
